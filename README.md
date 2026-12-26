@@ -176,11 +176,14 @@ sets its external ID, session name, duration and session tags.
 The region comes from `AWS_REGION`, `AWS_DEFAULT_REGION` or the profile, and
 optionally from instance metadata. STS endpoints follow the region's
 partition, `AWS_USE_FIPS_ENDPOINT` or `use_fips_endpoint`, and
-`AWS_ENDPOINT_URL_STS` or `AWS_ENDPOINT_URL`.
+`AWS_ENDPOINT_URL_STS`, but not `AWS_ENDPOINT_URL`.
 
 Not supported, with an error rather than a fallback: profiles that use SSO,
 console login or `credential_process` (awsauth never runs other programs), and
-roles that require MFA. Also not implemented: retries, the IMDSv1 fallback,
+roles that require MFA. The same goes for an STS `endpoint_url` in a `services`
+section and `ec2_metadata_service_endpoint` or its `_mode` in a profile, if they
+would be used: set `AWS_ENDPOINT_URL_STS` or `AWS_EC2_METADATA_SERVICE_ENDPOINT`
+instead. Also not implemented: retries, the IMDSv1 fallback,
 `ca_bundle` and `AWS_CA_BUNDLE`, and dual-stack endpoints.
 
 ## Testing

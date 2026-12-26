@@ -142,14 +142,15 @@ type sts struct {
 	region   string
 }
 
-// newSTS returns an STS client for region, honoring AWS_ENDPOINT_URL_STS,
-// AWS_ENDPOINT_URL and FIPS endpoints.
+// newSTS returns an STS client for region, honoring AWS_ENDPOINT_URL_STS and
+// FIPS endpoints. Like the SDK when it resolves credentials, it does not use
+// AWS_ENDPOINT_URL, which may be meant for another service.
 func newSTS(region string, fips bool) (sts, error) {
 	if region == "" {
 		return sts{}, fmt.Errorf("%w: STS needs one", ErrNoRegion)
 	}
 	if !envBool("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS") {
-		if u := firstEnv("AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL"); u != "" {
+		if u := os.Getenv("AWS_ENDPOINT_URL_STS"); u != "" {
 			return sts{endpoint: u, region: region}, nil
 		}
 	}

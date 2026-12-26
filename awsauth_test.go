@@ -47,8 +47,8 @@ func TestSTSEndpoint(t *testing.T) {
 		t.Error("newSTS without a region succeeded")
 	}
 	t.Setenv("AWS_ENDPOINT_URL", "https://vpce.example/")
-	if s, _ := newSTS("us-east-1", true); s.endpoint != "https://vpce.example/" {
-		t.Errorf("AWS_ENDPOINT_URL: endpoint %q", s.endpoint)
+	if s, _ := newSTS("us-east-1", false); s.endpoint != "https://sts.us-east-1.amazonaws.com/" {
+		t.Errorf("AWS_ENDPOINT_URL: endpoint %q, want it ignored", s.endpoint)
 	}
 	t.Setenv("AWS_ENDPOINT_URL_STS", "https://sts.vpce.example/")
 	if s, _ := newSTS("us-east-1", false); s.endpoint != "https://sts.vpce.example/" {

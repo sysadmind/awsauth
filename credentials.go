@@ -15,6 +15,7 @@ package awsauth
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 

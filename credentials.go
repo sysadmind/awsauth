@@ -13,6 +13,10 @@
 
 package awsauth
 
+import (
+	"time"
+)
+
 // Credentials are AWS credentials. A zero Expires never expires.
 type Credentials struct {
 	AccessKeyID     string

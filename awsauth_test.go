@@ -142,5 +142,34 @@ func TestZeroValues(t *testing.T) {
 		t.Error("zero Cache succeeded")
 	}
 
+func TestCheckContainerURL(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"http://127.0.0.1:8080/creds":    true,
+		"http://[::1]/creds":             true,
+		"http://169.254.170.2/v2/creds":  true,
+		"http://169.254.170.23/v1/creds": true,
+		"http://[fd00:ec2::23]/v1/creds": true,
+		"https://creds.example.com/":     true,
+		"http://192.0.2.1/creds":         false,
+		"http://169.254.169.254/latest/": false,
+		"http:///no-host":                false,
+	} {
+		if err := checkContainerURL(context.Background(), raw); (err == nil) != ok {
+			t.Errorf("checkContainerURL(%q) = %v, want allowed %v", raw, err, ok)
+		}
+	}
 }
 
+func TestContainerRelativeURI(t *testing.T) {
+	for uri, ok := range map[string]bool{
+		"/v2/credentials/id": true,
+		"@example.com/creds": false,
+		".example.com/creds": false,
+		"v2/credentials/id":  false,
+	} {
+		t.Setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", uri)
+		if _, err := Container(context.Background()); (err == nil) != ok {
+			t.Errorf("Container with relative URI %q = %v, want allowed %v", uri, err, ok)
+		}
+	}
+}

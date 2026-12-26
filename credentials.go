@@ -14,10 +14,13 @@
 package awsauth
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -116,7 +119,22 @@ func (c *Cache) Retrieve(ctx context.Context) (Credentials, error) {
 var (
 	// stsClient talks to STS, through a proxy if one is configured.
 	stsClient = &http.Client{Timeout: 10 * time.Second}
+	// localClient talks to link-local and loopback credential endpoints,
+	// never through a proxy, as the AWS SDKs do.
+	localClient = &http.Client{Timeout: 5 * time.Second, Transport: noProxyTransport()}
+	// imdsClient gives up quickly so that a lookup outside EC2 fails fast.
+	imdsClient = &http.Client{Timeout: time.Second, Transport: noProxyTransport()}
 )
+
+func noProxyTransport() http.RoundTripper {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	t = t.Clone()
+	t.Proxy = nil
+	return t
+}
 
 // sts calls STS.
 type sts struct {
@@ -298,6 +316,205 @@ func xmlText(body []byte, name string) string {
 	return xmlUnescaper.Replace(strings.TrimSpace(v))
 }
 
+// Container returns a cached provider of credentials from the ECS or EKS
+// Pod Identity container credentials endpoint, as configured by
+// AWS_CONTAINER_CREDENTIALS_RELATIVE_URI or AWS_CONTAINER_CREDENTIALS_FULL_URI.
+func Container(ctx context.Context) (*Cache, error) {
+	rel := os.Getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+	// Without a leading slash, rel could change the host: "@example.com/".
+	if rel != "" && !strings.HasPrefix(rel, "/") {
+		return nil, errors.New("awsauth: AWS_CONTAINER_CREDENTIALS_RELATIVE_URI must start with /")
+	}
+	u := "http://169.254.170.2" + rel
+	if rel == "" {
+		u = os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+		if u == "" {
+			return nil, errors.New("awsauth: no container credentials endpoint configured")
+		}
+		if err := checkContainerURL(ctx, u); err != nil {
+			return nil, err
+		}
+	}
+	return NewCache(ProviderFunc(func(ctx context.Context) (Credentials, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return Credentials{}, err
+		}
+		token := os.Getenv("AWS_CONTAINER_AUTHORIZATION_TOKEN")
+		if f := os.Getenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"); f != "" {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return Credentials{}, fmt.Errorf("awsauth: reading container authorization token: %w", err)
+			}
+			token = strings.TrimSpace(string(b))
+		}
+		if token != "" {
+			req.Header.Set("Authorization", token)
+		}
+		return getJSONCredentials(localClient, req)
+	})), nil
+}
+
+// checkContainerURL allows a plain-HTTP full URI only to loopback or the
+// ECS and EKS container credential addresses, as the AWS SDKs do.
+func checkContainerURL(ctx context.Context, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("awsauth: container credentials URI: %w", err)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return errors.New("awsauth: container credentials URI has no host")
+	}
+	if u.Scheme != "http" {
+		return nil
+	}
+	addrs := []string{host}
+	if net.ParseIP(host) == nil {
+		if addrs, err = net.DefaultResolver.LookupHost(ctx, host); err != nil {
+			return fmt.Errorf("awsauth: container credentials URI: %w", err)
+		}
+	}
+	for _, a := range addrs {
+		ip := net.ParseIP(a)
+		if ip == nil || !(ip.IsLoopback() || ip.Equal(net.IPv4(169, 254, 170, 2)) ||
+			ip.Equal(net.IPv4(169, 254, 170, 23)) || ip.Equal(net.ParseIP("fd00:ec2::23"))) {
+			return fmt.Errorf("awsauth: container credentials URI host %q is not loopback or an ECS/EKS address", host)
+		}
+	}
+	return nil
+}
+
+// IMDS returns a cached provider of the EC2 instance role's credentials,
+// read from instance metadata over IMDSv2.
+func IMDS() (*Cache, error) {
+	if envBool("AWS_EC2_METADATA_DISABLED") {
+		return nil, errors.New("awsauth: no credentials found, and EC2 instance metadata is disabled by AWS_EC2_METADATA_DISABLED")
+	}
+	return NewCache(ProviderFunc(func(ctx context.Context) (Credentials, error) {
+		token, err := imdsToken(ctx)
+		if err != nil {
+			return Credentials{}, err
+		}
+		const path = "/latest/meta-data/iam/security-credentials/"
+		role, err := imdsGet(ctx, token, path)
+		if err != nil {
+			return Credentials{}, err
+		}
+		name, _, _ := strings.Cut(strings.TrimSpace(string(role)), "\n")
+		if name == "" {
+			return Credentials{}, errors.New("awsauth: EC2 instance has no IAM role")
+		}
+		req, err := imdsRequest(ctx, http.MethodGet, path+name)
+		if err != nil {
+			return Credentials{}, err
+		}
+		req.Header.Set("X-aws-ec2-metadata-token", token)
+		return getJSONCredentials(imdsClient, req)
+	})), nil
+}
+
+// IMDSRegion returns the EC2 instance's region from instance metadata, in a
+// single attempt.
+func IMDSRegion(ctx context.Context) (string, error) {
+	if envBool("AWS_EC2_METADATA_DISABLED") {
+		return "", errors.New("awsauth: EC2 instance metadata is disabled by AWS_EC2_METADATA_DISABLED")
+	}
+	token, err := imdsToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	b, err := imdsGet(ctx, token, "/latest/dynamic/instance-identity/document")
+	if err != nil {
+		return "", err
+	}
+	var doc struct{ Region string }
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return "", fmt.Errorf("awsauth: instance identity document: %w", err)
+	}
+	if doc.Region == "" {
+		return "", errors.New("awsauth: instance identity document has no region")
+	}
+	return doc.Region, nil
+}
+
+func imdsRequest(ctx context.Context, method, path string) (*http.Request, error) {
+	base := strings.TrimRight(os.Getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT"), "/")
+	if base == "" {
+		base = "http://169.254.169.254"
+		if strings.EqualFold(os.Getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE"), "IPv6") {
+			base = "http://[fd00:ec2::254]"
+		}
+	}
+	return http.NewRequestWithContext(ctx, method, base+path, nil)
+}
+
+func imdsToken(ctx context.Context) (string, error) {
+	req, err := imdsRequest(ctx, http.MethodPut, "/latest/api/token")
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("X-aws-ec2-metadata-token-ttl-seconds", "21600")
+	b, err := do(imdsClient, req)
+	return strings.TrimSpace(string(b)), err
+}
+
+func imdsGet(ctx context.Context, token, path string) ([]byte, error) {
+	req, err := imdsRequest(ctx, http.MethodGet, path)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-aws-ec2-metadata-token", token)
+	return do(imdsClient, req)
+}
+
+// getJSONCredentials reads credentials from a container or instance
+// metadata endpoint.
+func getJSONCredentials(client *http.Client, req *http.Request) (Credentials, error) {
+	b, err := do(client, req)
+	if err != nil {
+		return Credentials{}, err
+	}
+	var v struct {
+		Code, Message   string
+		AccessKeyID     string `json:"AccessKeyId"`
+		SecretAccessKey string
+		Token           string
+		Expiration      *time.Time
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return Credentials{}, fmt.Errorf("awsauth: credentials from %s: %w", req.URL.Host, err)
+	}
+	if v.Code != "" && v.Code != "Success" {
+		return Credentials{}, fmt.Errorf("awsauth: credentials from %s: %s: %s", req.URL.Host, v.Code, v.Message)
+	}
+	c := Credentials{AccessKeyID: v.AccessKeyID, SecretAccessKey: v.SecretAccessKey, SessionToken: v.Token}
+	if v.Expiration != nil {
+		c.Expires = *v.Expiration
+	}
+	return c, nil
+}
+
+func do(client *http.Client, req *http.Request) ([]byte, error) {
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("awsauth: %w", err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		// The body usually says what went wrong, but it can be a whole HTML
+		// page, so keep only enough of it for a readable error.
+		if len(b) > 256 {
+			b = b[:256]
+		}
+		return nil, fmt.Errorf("awsauth: %s %s: %s: %s", req.Method, req.URL.Redacted(), resp.Status, bytes.TrimSpace(b))
+	}
+	return b, nil
+}
 
 func firstEnv(keys ...string) string {
 	for _, k := range keys {

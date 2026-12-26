@@ -165,7 +165,7 @@ sets its external ID, session name, duration and session tags.
    static keys; `role_arn` with `source_profile` chains or
    `credential_source` (`Environment`, `Ec2InstanceMetadata`,
    `EcsContainer`), `external_id`, `role_session_name`, `duration_seconds`;
-   `web_identity_token_file`; `credential_process` (IAM Roles Anywhere)
+   `web_identity_token_file`
 4. The ECS or EKS Pod Identity container endpoint
    (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`,
    `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`,
@@ -178,9 +178,10 @@ optionally from instance metadata. STS endpoints follow the region's
 partition, `AWS_USE_FIPS_ENDPOINT` or `use_fips_endpoint`, and
 `AWS_ENDPOINT_URL_STS` or `AWS_ENDPOINT_URL`.
 
-Not supported, with an error rather than a fallback: SSO and console-login
-profiles, and roles that require MFA. Also not implemented: retries, the
-IMDSv1 fallback, `ca_bundle` and `AWS_CA_BUNDLE`, and dual-stack endpoints.
+Not supported, with an error rather than a fallback: profiles that use SSO,
+console login or `credential_process` (awsauth never runs other programs), and
+roles that require MFA. Also not implemented: retries, the IMDSv1 fallback,
+`ca_bundle` and `AWS_CA_BUNDLE`, and dual-stack endpoints.
 
 ## Testing
 
@@ -188,8 +189,9 @@ IMDSv1 fallback, `ca_bundle` and `AWS_CA_BUNDLE`, and dual-stack endpoints.
 runs each of its scenarios through both `awsauth.LoadDefaultConfig` and the
 SDK's `config.LoadDefaultConfig`, against a fake STS, instance metadata and
 container endpoint that checks every signature with the SDK's signer, and
-requires the same region and credentials, or an error from both. It also
-compares database tokens and signed HTTP requests with the SDK's.
+requires the same region and credentials, an error from both or, where awsauth
+leaves a feature out on purpose, a clear error from awsauth. It also compares
+database tokens and signed HTTP requests with the SDK's.
 
 ```sh
 (cd sdkcompat && go test ./...)

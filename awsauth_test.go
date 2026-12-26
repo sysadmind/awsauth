@@ -136,10 +136,10 @@ func TestCacheRefreshFailure(t *testing.T) {
 	}
 }
 
-
 func TestZeroValues(t *testing.T) {
 	if _, err := new(Cache).Retrieve(context.Background()); err == nil {
 		t.Error("zero Cache succeeded")
+	}
 	}
 
 func TestCheckContainerURL(t *testing.T) {

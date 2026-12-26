@@ -1,0 +1,28 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go: ["1.27"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+      - name: Only the standard library
+        run: |
+          deps=$(go list -test -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./... | grep -v '^github.com/sysadmind/awsauth' || true)
+          if [ -n "$deps" ]; then echo "awsauth must depend only on the standard library:"; echo "$deps"; exit 1; fi
+          test "$(grep -c require go.mod)" = 0
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Compare with the AWS SDK
+        working-directory: sdkcompat
+        run: go vet ./... && go test -race ./...

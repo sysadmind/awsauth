@@ -16,10 +16,69 @@ package awsauth
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
 
+func TestSTSEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		region string
+		fips   bool
+		want   string
+	}{
+		{"us-east-1", false, "https://sts.us-east-1.amazonaws.com/"},
+		{"us-east-1", true, "https://sts-fips.us-east-1.amazonaws.com/"},
+		{"us-gov-west-1", false, "https://sts.us-gov-west-1.amazonaws.com/"},
+		{"us-gov-west-1", true, "https://sts.us-gov-west-1.amazonaws.com/"},
+		{"cn-north-1", false, "https://sts.cn-north-1.amazonaws.com.cn/"},
+		{"eusc-de-east-1", false, "https://sts.eusc-de-east-1.amazonaws.eu/"},
+		{"us-iso-east-1", false, "https://sts.us-iso-east-1.c2s.ic.gov/"},
+		{"us-isob-east-1", false, "https://sts.us-isob-east-1.sc2s.sgov.gov/"},
+		{"eu-isoe-west-1", false, "https://sts.eu-isoe-west-1.cloud.adc-e.uk/"},
+		{"us-isof-south-1", false, "https://sts.us-isof-south-1.csp.hci.ic.gov/"},
+	} {
+		s, err := newSTS(tc.region, tc.fips)
+		if err != nil || s.endpoint != tc.want {
+			t.Errorf("newSTS(%q, %v) = %q, %v, want %q", tc.region, tc.fips, s.endpoint, err, tc.want)
+		}
+	}
+	if _, err := newSTS("", false); err == nil {
+		t.Error("newSTS without a region succeeded")
+	}
+	t.Setenv("AWS_ENDPOINT_URL", "https://vpce.example/")
+	if s, _ := newSTS("us-east-1", true); s.endpoint != "https://vpce.example/" {
+		t.Errorf("AWS_ENDPOINT_URL: endpoint %q", s.endpoint)
+	}
+	t.Setenv("AWS_ENDPOINT_URL_STS", "https://sts.vpce.example/")
+	if s, _ := newSTS("us-east-1", false); s.endpoint != "https://sts.vpce.example/" {
+		t.Errorf("AWS_ENDPOINT_URL_STS: endpoint %q", s.endpoint)
+	}
+	t.Setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true")
+	if s, _ := newSTS("us-east-1", false); s.endpoint != "https://sts.us-east-1.amazonaws.com/" {
+		t.Errorf("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: endpoint %q", s.endpoint)
+	}
+}
+
+func TestParseSTS(t *testing.T) {
+	ok := `<AssumeRoleResponse><AssumeRoleResult><Credentials>
+  <AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>a&amp;b&lt;c</SecretAccessKey>
+  <SessionToken>tok+/=</SessionToken><Expiration>2026-12-19T14:04:05Z</Expiration>
+</Credentials></AssumeRoleResult></AssumeRoleResponse>`
+	c, err := parseSTS("AssumeRole", "200 OK", 200, []byte(ok))
+	want := Credentials{"ASIA1", "a&b<c", "tok+/=", time.Date(2026, 12, 19, 14, 4, 5, 0, time.UTC)}
+	if err != nil || c != want {
+		t.Errorf("parseSTS = %+v, %v, want %+v", c, err, want)
+	}
+	_, err = parseSTS("AssumeRole", "403 Forbidden", 403,
+		[]byte(`<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not &quot;allowed&quot;</Message></Error></ErrorResponse>`))
+	if err == nil || !strings.Contains(err.Error(), `AccessDenied: not "allowed"`) {
+		t.Errorf("parseSTS error = %v", err)
+	}
+	if _, err := parseSTS("AssumeRole", "200 OK", 200, []byte(`<x/>`)); err == nil {
+		t.Error("parseSTS without credentials succeeded")
+	}
+}
 
 func TestCache(t *testing.T) {
 	calls := 0

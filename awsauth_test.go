@@ -22,6 +22,7 @@ import (
 )
 
 func TestSTSEndpoint(t *testing.T) {
+	isolate(t)
 	for _, tc := range []struct {
 		region string
 		fips   bool
@@ -140,7 +141,10 @@ func TestZeroValues(t *testing.T) {
 	if _, err := new(Cache).Retrieve(context.Background()); err == nil {
 		t.Error("zero Cache succeeded")
 	}
+	if _, err := new(TokenSource).Token(context.Background(), "db:5432", "u"); err == nil {
+		t.Error("zero TokenSource succeeded")
 	}
+}
 
 func TestCheckContainerURL(t *testing.T) {
 	for raw, ok := range map[string]bool{
